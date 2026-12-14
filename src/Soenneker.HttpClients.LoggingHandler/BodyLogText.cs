@@ -1,47 +1,54 @@
 using System;
-using Soenneker.Utils.PooledStringBuilders;
+using System.Buffers;
 
 namespace Soenneker.HttpClients.LoggingHandler;
 
 internal static class BodyLogText
 {
+    // C0 and C1 control characters, including DEL. Preserve tabs and line breaks.
+    private static readonly SearchValues<char> _controls = SearchValues.Create(
+        "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000b\u000c\u000e\u000f\u0010\u0011\u0012" +
+        "\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f\u0080\u0081" +
+        "\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f");
+
     public static string EscapeControls(string text)
     {
-        int index = 0;
-        while (index < text.Length && !NeedsEscape(text[index]))
-            index++;
-
-        if (index == text.Length)
+        int first = text.AsSpan().IndexOfAny(_controls);
+        if (first < 0)
             return text;
 
-        var escaped = new PooledStringBuilder(stackalloc char[256]);
-        try
+        int end = text.AsSpan().LastIndexOfAny(_controls) + 1;
+        int size = text.Length;
+        foreach (char c in text.AsSpan(first, end - first))
         {
-            escaped.Append(text.AsSpan(0, index));
+            if (NeedsEscape(c))
+                size = checked(size + 5);
+        }
+
+        return string.Create(size, (text, first, end), static (output, state) =>
+        {
+            state.text.AsSpan(0, state.first).CopyTo(output);
+            int index = state.first;
             const string hex = "0123456789abcdef";
-            for (; index < text.Length; index++)
+            foreach (char c in state.text.AsSpan(state.first, state.end - state.first))
             {
-                char value = text[index];
-                if (NeedsEscape(value))
+                if (!NeedsEscape(c))
                 {
-                    escaped.Append("\\u");
-                    escaped.Append(hex[(value >> 12) & 15]);
-                    escaped.Append(hex[(value >> 8) & 15]);
-                    escaped.Append(hex[(value >> 4) & 15]);
-                    escaped.Append(hex[value & 15]);
+                    output[index++] = c;
+                    continue;
                 }
-                else
-                    escaped.Append(value);
+
+                output[index++] = '\\';
+                output[index++] = 'u';
+                output[index++] = '0';
+                output[index++] = '0';
+                output[index++] = hex[c >> 4];
+                output[index++] = hex[c & 15];
             }
 
-            return escaped.ToString();
-        }
-        finally
-        {
-            escaped.Dispose();
-        }
+            state.text.AsSpan(state.end).CopyTo(output[index..]);
+        });
     }
 
-    // Keep ordinary multiline logs readable, but display terminal controls such as BEL and ESC.
     private static bool NeedsEscape(char value) => char.IsControl(value) && value is not ('\r' or '\n' or '\t');
 }
