@@ -13,11 +13,23 @@ internal static class BodyLogText
 
     public static string EscapeControls(string text)
     {
-        int first = text.AsSpan().IndexOfAny(_controls);
+        ReadOnlySpan<char> source = text;
+        int first = source.IndexOfAnyExceptInRange(' ', '~');
+        if (first >= 0 && !NeedsEscape(source[first]))
+        {
+            ReadOnlySpan<char> remaining = source[first..];
+            int low = remaining.IndexOfAnyInRange('\0', '\u001f');
+            int high = remaining.IndexOfAnyInRange('\u007f', '\u009f');
+            int control = low < 0 ? high : high < 0 ? low : Math.Min(low, high);
+            if (control >= 0 && !NeedsEscape(remaining[control]))
+                control = remaining.IndexOfAny(_controls);
+            first = control < 0 ? -1 : first + control;
+        }
+
         if (first < 0)
             return text;
 
-        int end = text.AsSpan().LastIndexOfAny(_controls) + 1;
+        int end = source.LastIndexOfAny(_controls) + 1;
         int size = text.Length;
         foreach (char c in text.AsSpan(first, end - first))
         {
