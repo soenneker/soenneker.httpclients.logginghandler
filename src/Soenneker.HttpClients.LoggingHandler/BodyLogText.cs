@@ -1,5 +1,9 @@
 using System;
 using System.Buffers;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Soenneker.HttpClients.LoggingHandler;
 
@@ -11,6 +15,7 @@ internal static class BodyLogText
         "\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f\u0080\u0081" +
         "\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f");
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static string EscapeControls(string text)
     {
         ReadOnlySpan<char> source = text;
@@ -31,7 +36,15 @@ internal static class BodyLogText
 
         int end = source.LastIndexOfAny(_controls) + 1;
         int size = text.Length;
-        foreach (char c in text.AsSpan(first, end - first))
+        ReadOnlySpan<char> escaped = source[first..end];
+        while (escaped.Length >= 16 && Vector256.IsHardwareAccelerated)
+        {
+            uint controls = ControlMask(escaped);
+            size = checked(size + 5 * BitOperations.PopCount(controls));
+            escaped = escaped[16..];
+        }
+
+        foreach (char c in escaped)
         {
             if (NeedsEscape(c))
                 size = checked(size + 5);
@@ -42,14 +55,28 @@ internal static class BodyLogText
             state.text.AsSpan(0, state.first).CopyTo(output);
             int index = state.first;
             const string hex = "0123456789abcdef";
-            foreach (char c in state.text.AsSpan(state.first, state.end - state.first))
+            ReadOnlySpan<char> remaining = state.text.AsSpan(state.first, state.end - state.first);
+            // Copy long runs in bulk only when the extra output per input character is small.
+            bool sparse = output.Length - state.text.Length < remaining.Length / 4;
+            while (!remaining.IsEmpty)
             {
+                char c = remaining[0];
                 if (!NeedsEscape(c))
                 {
-                    output[index++] = c;
+                    int count = 1;
+                    if (sparse && remaining.Length >= 16 && Vector256.IsHardwareAccelerated)
+                    {
+                        count = PlainLength(remaining);
+                        remaining[..count].CopyTo(output[index..]);
+                        index += count;
+                    }
+                    else
+                        output[index++] = c;
+                    remaining = remaining[count..];
                     continue;
                 }
 
+                remaining = remaining[1..];
                 output[index++] = '\\';
                 output[index++] = 'u';
                 output[index++] = '0';
@@ -63,4 +90,31 @@ internal static class BodyLogText
     }
 
     private static bool NeedsEscape(char value) => char.IsControl(value) && value is not ('\r' or '\n' or '\t');
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint ControlMask(ReadOnlySpan<char> text)
+    {
+        Vector256<ushort> block = Vector256.LoadUnsafe(ref MemoryMarshal.GetReference(MemoryMarshal.Cast<char, ushort>(text)));
+        // Unsigned subtraction maps DEL and the C1 range to 0..32.
+        Vector256<ushort> controls = Vector256.LessThan(block, Vector256.Create((ushort)32)) |
+            Vector256.LessThan(block - Vector256.Create((ushort)127), Vector256.Create((ushort)33));
+        Vector256<ushort> spaces = Vector256.Equals(block, Vector256.Create((ushort)'\r')) |
+            Vector256.LessThan(block - Vector256.Create((ushort)'\t'), Vector256.Create((ushort)2));
+        return (controls & ~spaces).ExtractMostSignificantBits();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int PlainLength(ReadOnlySpan<char> source)
+    {
+        int offset = 0;
+        while (source.Length - offset >= 16)
+        {
+            uint mask = ControlMask(source[offset..]);
+            if (mask != 0)
+                return offset + BitOperations.TrailingZeroCount(mask);
+            offset += 16;
+        }
+
+        return offset;
+    }
 }

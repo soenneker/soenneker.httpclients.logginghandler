@@ -164,8 +164,8 @@ public sealed class HttpClientLoggingHandlerTests : HostedUnitTest
     [Arguments(-1)]
     public async ValueTask Body_logs_escape_terminal_controls_without_changing_transmitted_content(int limit, CancellationToken cancellationToken)
     {
-        const string body = "before\a\0\u001b[31m\u009bafter\r\n\tUnicode: é";
-        const string escaped = "before\\u0007\\u0000\\u001b[31m\\u009bafter\r\n\tUnicode: é";
+        string body = "before" + new string('a', 35) + "\a\0\u001b[31m\u009b" + new string('\u00e9', 34) + "\0after\r\n\tUnicode: é";
+        string escaped = "before" + new string('a', 35) + "\\u0007\\u0000\\u001b[31m\\u009b" + new string('\u00e9', 34) + "\\u0000after\r\n\tUnicode: é";
         var logger = new EnabledLogger();
         var transport = new RequestBodyCapturingHandler();
         using var requestClient = new HttpClient(new HttpClientLoggingHandler(logger, new HttpClientLoggingOptions
