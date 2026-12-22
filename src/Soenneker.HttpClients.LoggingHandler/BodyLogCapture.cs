@@ -50,6 +50,13 @@ internal sealed class BodyLogCapture(ILogger logger, LogLevel level, string arro
 
             ReadOnlySpan<byte> bytes = _prefix.AsSpan(0, _length);
             Encoding encoding = GetEncoding(ref bytes);
+            // The supported UTF encodings produce at most one UTF-16 code unit per input byte.
+            if (bytes.Length <= characterLimit)
+            {
+                HttpLog.Body(logger, level, arrow, BodyLogText.EscapeControls(encoding.GetString(bytes)));
+                return;
+            }
+
             // Decode only enough characters to distinguish a complete preview from a truncated one.
             int capacity = (int) Math.Min((long) characterLimit + 2, encoding.GetMaxCharCount(bytes.Length));
             chars = ArrayPool<char>.Shared.Rent(capacity);
